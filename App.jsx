@@ -1,500 +1,408 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  View,
-  Text,
-  TouchableOpacity,
-  ScrollView,
-  Image,
-  StyleSheet,
-  ActivityIndicator,
-} from "react-native";
-import { createShuffledDeck, drawCards } from "./src/api/deck";
-import { useVersionCheck } from "./src/hooks/useVersionCheck";
-import UpdateBanner from "./src/components/UpdateBanner";
-
-// Порядок номиналов: туз → 2
-const RANKS = [
-  "ACE",
-  "KING",
-  "QUEEN",
-  "JACK",
-  "10",
-  "9",
-  "8",
-  "7",
-  "6",
-  "5",
-  "4",
-  "3",
-  "2",
-];
-const RANK_NAMES = {
-  ACE: "Туз",
-  KING: "Король",
-  QUEEN: "Дама",
-  JACK: "Валет",
-  10: "10",
-  9: "9",
-  8: "8",
-  7: "7",
-  6: "6",
-  5: "5",
-  4: "4",
-  3: "3",
-  2: "2",
-};
-
-// Все 52 карты (для способности замены)
-const FULL_DECK = [];
-for (const rank of RANKS) {
-  for (const suit of ["SPADES", "HEARTS", "DIAMONDS", "CLUBS"]) {
-    FULL_DECK.push({ value: rank, suit });
-  }
-}
+  View, Text, ScrollView, StyleSheet, ActivityIndicator, Platform,
+} from 'react-native';
+import { createShuffledDeck, drawCards } from './src/api/deck';
+import { useVersionCheck } from './src/hooks/useVersionCheck';
+import UpdateBanner from './src/components/UpdateBanner';
+import TopBar from './src/components/TopBar';
+import ActionsBar from './src/components/ActionsBar';
+import Hand from './src/components/Hand';
+import Table from './src/components/Table';
+import Banner from './src/components/Banner';
+import {
+  RANKS, RANK_NAMES, MAX_DISCARD, TIMINGS, COIN_COST, BOT_CHECK_PROB,
+} from './src/constants';
 
 export default function App() {
   const hasUpdate = useVersionCheck();
 
-  const [deckId, setDeckId] = useState(null);
   const [playerHand, setPlayerHand] = useState([]);
   const [botHand, setBotHand] = useState([]);
   const [currentRankIndex, setCurrentRankIndex] = useState(0);
-  const [turn, setTurn] = useState("player"); // 'player' | 'bot'
-  const [phase, setPhase] = useState("declare"); // declare | play | challenge | result | gameOver | draw
+  const [turn, setTurn] = useState('player');
+  const [phase, setPhase] = useState('declare');
   const [discarded, setDiscarded] = useState([]);
-  const [removedCards, setRemovedCards] = useState([]); // карты, вышедшие из игры
-  const [message, setMessage] = useState("");
+  const [removedCards, setRemovedCards] = useState([]);
+  const [message, setMessage] = useState('');
   const [coins, setCoins] = useState(0);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
-  const [lastWinner, setLastWinner] = useState(null); // 'player' | 'bot' | 'draw'
+  const [lastWinner, setLastWinner] = useState(null);
   const [peekedCard, setPeekedCard] = useState(null);
-  const [blocked, setBlocked] = useState(false); // проверяющий заблокирован
   const [loading, setLoading] = useState(false);
+  const [selectedCards, setSelectedCards] = useState([]);
+  const [banner, setBanner] = useState(null);
+  const bannerTimer = useRef(null);
 
-  // Инициализация нового раунда
+  // ---------- Баннер ----------
+  const showBanner = useCallback((text, duration = TIMINGS.BANNER_DURATION) => {
+    if (bannerTimer.current) clearTimeout(bannerTimer.current);
+    setBanner(text);
+    bannerTimer.current = setTimeout(() => setBanner(null), duration);
+  }, []);
+
+  // ---------- Проверка (вызывается и игроком, и ботом, и reveal-all) ----------
+  const handleChallenge = useCallback((isCheck, cards, declarerIsPlayer, rank) => {
+    const allMatch = cards.every(c => c.value === rank);
+    if (!isCheck) {
+      setRemovedCards(prev => [...prev, ...cards]);
+      setMessage('Проверяющий поверил. Карты уходят из игры.');
+    } else if (allMatch) {
+      if (declarerIsPlayer) setBotHand(prev => [...prev, ...cards]);
+      else setPlayerHand(prev => [...prev, ...cards]);
+      setMessage('Проверка: ход честный. Проверяющий забирает карты.');
+    } else {
+      if (declarerIsPlayer) setPlayerHand(prev => [...prev, ...cards]);
+      else setBotHand(prev => [...prev, ...cards]);
+      setMessage('Проверка: ход нечестный. Ходящий забирает карты.');
+    }
+    setDiscarded([]);
+    setPeekedCard(null);
+    setPhase('result');
+  }, []);
+
+  // ---------- Старт раунда ----------
   const startRound = useCallback(async (firstTurn) => {
     setLoading(true);
-    setMessage("Раздача карт...");
+    setMessage('Раздача карт...');
+    setBanner(null);
     try {
       const id = await createShuffledDeck();
       const pCards = await drawCards(id, 26);
       const bCards = await drawCards(id, 26);
-      setDeckId(id);
       setPlayerHand(pCards);
       setBotHand(bCards);
       setCurrentRankIndex(0);
-      setTurn(firstTurn || (Math.random() < 0.5 ? "player" : "bot"));
-      setPhase("declare");
+      setTurn(firstTurn || (Math.random() < 0.5 ? 'player' : 'bot'));
+      setPhase('declare');
       setDiscarded([]);
       setRemovedCards([]);
       setPeekedCard(null);
-      setBlocked(false);
-      setMessage("");
+      setSelectedCards([]);
+      setMessage('');
     } catch (e) {
-      setMessage("Ошибка загрузки колоды. Попробуйте ещё раз.");
+      setMessage('Ошибка загрузки колоды. Попробуйте ещё раз.');
     }
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    startRound(
-      lastWinner === "player"
-        ? "player"
-        : lastWinner === "bot"
-          ? "bot"
-          : undefined,
-    );
-  }, []); // только при монтировании
+    startRound(lastWinner === 'player' ? 'player' : lastWinner === 'bot' ? 'bot' : undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Объявление текущего номинала
+  // ---------- Объявление → play ----------
   useEffect(() => {
-    if (phase === "declare") {
-      const rank = RANKS[currentRankIndex];
-      setMessage(`Объявлен номинал: ${RANK_NAMES[rank]}`);
-      const timer = setTimeout(() => setPhase("play"), 1500);
-      return () => clearTimeout(timer);
-    }
+    if (phase !== 'declare') return;
+    const rank = RANKS[currentRankIndex];
+    setMessage(`Объявлен номинал: ${RANK_NAMES[rank]}`);
+    const t = setTimeout(() => setPhase('play'), TIMINGS.DECLARE_PHASE);
+    return () => clearTimeout(t);
   }, [phase, currentRankIndex]);
 
-  // Ход бота (сброс карт)
+  // ---------- Баннер при входе в play ----------
   useEffect(() => {
-    if (phase === "play" && turn === "bot") {
+    if (phase !== 'play') return;
+    showBanner(turn === 'player' ? 'Твой ход' : 'Ход бота', TIMINGS.BANNER_DURATION);
+  }, [phase, turn, showBanner]);
+
+  // ---------- Ход бота ----------
+  useEffect(() => {
+    if (phase !== 'play' || turn !== 'bot') return;
+    const t = setTimeout(() => {
       const rank = RANKS[currentRankIndex];
-      const matching = botHand.filter((c) => c.value === rank);
-      let toDiscard;
-      if (matching.length > 0) {
-        toDiscard = matching.slice(0, 4); // бот сбрасывает все подходящие (до 4)
-      } else {
-        // блеф: случайная карта
-        toDiscard = [botHand[Math.floor(Math.random() * botHand.length)]];
-      }
+      const matching = botHand.filter(c => c.value === rank);
+      const toDiscard = matching.length > 0
+        ? matching.slice(0, MAX_DISCARD)
+        : [botHand[Math.floor(Math.random() * botHand.length)]];
       setDiscarded(toDiscard);
-      setPhase("challenge");
-    }
+      setBotHand(prev => prev.filter(c => !toDiscard.some(d => d.code === c.code)));
+      setPhase('challenge');
+    }, TIMINGS.BOT_PLAY_DELAY);
+    return () => clearTimeout(t);
   }, [phase, turn, currentRankIndex, botHand]);
 
-  // Решение бота при проверке
+  // ---------- Решение бота при проверке ----------
   useEffect(() => {
-    if (phase === "challenge" && turn === "player") {
-      // проверяющий — бот
+    if (phase !== 'challenge' || turn !== 'player') return;
+    const t = setTimeout(() => {
+      const prob = discarded.length >= 3 ? BOT_CHECK_PROB.HIGH : BOT_CHECK_PROB.LOW;
+      const isCheck = Math.random() < prob;
+      showBanner(isCheck ? 'Бот проверяет' : 'Бот верит', TIMINGS.BOT_CHALLENGE_BANNER);
       setTimeout(() => {
-        const count = discarded.length;
-        // Эвристика: если сброшено 3-4 карты — проверяет с вероятностью 0.8, иначе 0.5
-        const checkProb = count >= 3 ? 0.8 : 0.5;
-        if (Math.random() < checkProb) {
-          handleChallenge(true); // проверяет
-        } else {
-          handleChallenge(false); // верит
-        }
-      }, 1200);
-    }
-  }, [phase, turn, discarded]);
+        handleChallenge(isCheck, discarded, true, RANKS[currentRankIndex]);
+      }, TIMINGS.BOT_CHALLENGE_BANNER);
+    }, TIMINGS.BOT_CHALLENGE_DECISION);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, turn, discarded, currentRankIndex, showBanner]);
 
-  // Обработка проверки
-  const handleChallenge = (isCheck) => {
-    const rank = RANKS[currentRankIndex];
-    const allMatch = discarded.every((c) => c.value === rank);
-
-    if (!isCheck) {
-      // Проверяющий поверил — карты уходят из игры
-      setRemovedCards((prev) => [...prev, ...discarded]);
-      setMessage("Проверяющий поверил. Карты уходят из игры.");
-    } else {
-      if (allMatch) {
-        // Ходящий честен — проверяющий забирает карты
-        const newHand = [
-          ...(turn === "player" ? botHand : playerHand),
-          ...discarded,
-        ];
-        if (turn === "player") setBotHand(newHand);
-        else setPlayerHand(newHand);
-        setMessage(
-          "Проверка показала: ход честный. Проверяющий забирает карты.",
-        );
-      } else {
-        // Ходящий блефовал — забирает свои карты обратно
-        const newHand = [
-          ...(turn === "player" ? playerHand : botHand),
-          ...discarded,
-        ];
-        if (turn === "player") setPlayerHand(newHand);
-        else setBotHand(newHand);
-        setMessage("Проверка показала: ход нечестный. Ходящий забирает карты.");
-      }
-    }
-
-    setPhase("result");
-  };
-
-  // Завершение хода и проверка условий победы/ничьей
+  // ---------- Переход после result ----------
   useEffect(() => {
-    if (phase !== "result") return;
-
-    const timer = setTimeout(() => {
+    if (phase !== 'result') return;
+    const t = setTimeout(() => {
       const pEmpty = playerHand.length === 0;
       const bEmpty = botHand.length === 0;
       const rank = RANKS[currentRankIndex];
 
       if (pEmpty || bEmpty) {
-        const winner = pEmpty ? "player" : "bot";
+        const winner = pEmpty ? 'player' : 'bot';
         setLastWinner(winner);
-        if (winner === "player") {
-          setCoins((c) => c + 1);
-          const newStreak = streak + 1;
-          setStreak(newStreak);
-          setBestStreak((prev) => Math.max(prev, newStreak));
+        if (winner === 'player') {
+          setCoins(c => c + 1);
+          setStreak(s => {
+            const ns = s + 1;
+            setBestStreak(prev => Math.max(prev, ns));
+            return ns;
+          });
         } else {
           setStreak(0);
         }
-        setPhase("gameOver");
-        setMessage(winner === "player" ? "Вы победили!" : "Бот победил.");
+        setPhase('gameOver');
+        setMessage(winner === 'player' ? 'Вы победили!' : 'Бот победил.');
         return;
       }
 
-      if (rank === "2" && playerHand.length > 0 && botHand.length > 0) {
-        setLastWinner("draw");
+      if (rank === '2') {
+        setLastWinner('draw');
         setStreak(0);
-        setPhase("draw");
-        setMessage("Ничья! Объявлена двойка, но карты остались у обоих.");
+        setPhase('draw');
+        setMessage('Ничья!');
         return;
       }
 
-      // Следующий ход: роли меняются, номинал сдвигается
-      setTurn(turn === "player" ? "bot" : "player");
-      setCurrentRankIndex((prev) => (prev + 1) % RANKS.length);
-      setPhase("declare");
+      setTurn(t => (t === 'player' ? 'bot' : 'player'));
+      setCurrentRankIndex(prev => (prev + 1) % RANKS.length);
+      setPhase('declare');
       setDiscarded([]);
       setPeekedCard(null);
-      setBlocked(false);
-    }, 1500);
+      setSelectedCards([]);
+    }, TIMINGS.RESULT_PHASE);
+    return () => clearTimeout(t);
+  }, [phase, playerHand, botHand, currentRankIndex]);
 
-    return () => clearTimeout(timer);
-  }, [phase, playerHand, botHand, currentRankIndex, streak]);
+  // ---------- Действия игрока-ходящего ----------
+  const toggleCard = (card) => {
+    if (phase !== 'play' || turn !== 'player') return;
+    setSelectedCards(prev => {
+      if (prev.includes(card.code)) return prev.filter(c => c !== card.code);
+      if (prev.length >= MAX_DISCARD) return prev;
+      return [...prev, card.code];
+    });
+  };
 
-  // Игрок сбрасывает выбранные карты
-  const playerDiscard = (cards) => {
-    if (cards.length < 1 || cards.length > 4) return;
+  const playerDiscard = () => {
+    if (selectedCards.length < 1 || selectedCards.length > MAX_DISCARD) return;
+    const cards = playerHand.filter(c => selectedCards.includes(c.code));
     setDiscarded(cards);
-    setPhase("challenge");
+    setPlayerHand(prev => prev.filter(c => !selectedCards.includes(c.code)));
+    setSelectedCards([]);
+    setPhase('challenge');
   };
 
-  // Способность: подсмотреть одну карту (1 монета)
+  const playerHonestMove = () => {
+    const matching = playerHand.filter(c => c.value === currentRank).slice(0, MAX_DISCARD);
+    if (matching.length === 0) return;
+    setDiscarded(matching);
+    setPlayerHand(prev => prev.filter(c => !matching.some(m => m.code === c.code)));
+    setSelectedCards([]);
+    setPhase('challenge');
+  };
+
+  // ---------- Способности ----------
   const usePeek = () => {
-    if (coins < 1 || discarded.length === 0) return;
-    setCoins((c) => c - 1);
+    if (coins < COIN_COST.PEEK || discarded.length === 0 || peekedCard) return;
+    setCoins(c => c - COIN_COST.PEEK);
     const random = discarded[Math.floor(Math.random() * discarded.length)];
-    setPeekedCard(random);
+    setPeekedCard({ code: random.code });
   };
 
-  // Способность: перевернуть все карты (5 монет) — автоматически правильный выбор
   const useRevealAll = () => {
-    if (coins < 5 || discarded.length === 0) return;
-    setCoins((c) => c - 5);
-    const rank = RANKS[currentRankIndex];
-    const allMatch = discarded.every((c) => c.value === rank);
-    handleChallenge(!allMatch); // если все совпадают → верить (false), иначе проверять (true)
+    const isRevealing = peekedCard?.code === '__ALL__';
+    if (coins < COIN_COST.REVEAL_ALL || discarded.length === 0 || isRevealing) return;
+    setCoins(c => c - COIN_COST.REVEAL_ALL);
+    setPeekedCard({ code: '__ALL__' });
+    setTimeout(() => {
+      const allMatch = discarded.every(c => c.value === currentRank);
+      handleChallenge(!allMatch, discarded, false, currentRank);
+    }, TIMINGS.REVEAL_ALL_HOLD);
   };
 
-  // Способность: заменить карту (1 монета)
   const useReplace = () => {
-    if (coins < 1 || removedCards.length === 0 || playerHand.length === 0)
-      return;
-    setCoins((c) => c - 1);
-    const newCard =
-      removedCards[Math.floor(Math.random() * removedCards.length)];
-    const idx = Math.floor(Math.random() * playerHand.length);
+    if (coins < COIN_COST.REPLACE || removedCards.length === 0 || playerHand.length === 0) return;
+    setCoins(c => c - COIN_COST.REPLACE);
+    const newCard = removedCards[Math.floor(Math.random() * removedCards.length)];
+    let idx;
+    if (selectedCards.length === 1) {
+      idx = playerHand.findIndex(c => c.code === selectedCards[0]);
+      if (idx === -1) idx = Math.floor(Math.random() * playerHand.length);
+    } else {
+      idx = Math.floor(Math.random() * playerHand.length);
+    }
     const oldCard = playerHand[idx];
-    setPlayerHand((prev) => {
+    setPlayerHand(prev => {
       const copy = [...prev];
       copy[idx] = newCard;
       return copy;
     });
-    setRemovedCards((prev) => {
-      const copy = prev.filter((c) => c !== newCard);
+    setRemovedCards(prev => {
+      const copy = prev.filter(c => c.code !== newCard.code);
       return [...copy, oldCard];
     });
+    setSelectedCards(prev => prev.filter(code => code !== oldCard.code));
   };
 
-  // Способность: запретить проверку (5 монет)
   const useBlock = () => {
-    if (coins < 5) return;
-    setCoins((c) => c - 5);
-    setBlocked(true);
-    setRemovedCards((prev) => [...prev, ...discarded]);
-    setMessage("Проверка заблокирована. Карты уходят из игры.");
-    setPhase("result");
+    if (coins < COIN_COST.BLOCK || selectedCards.length === 0) return;
+    setCoins(c => c - COIN_COST.BLOCK);
+    const cards = playerHand.filter(c => selectedCards.includes(c.code));
+    setRemovedCards(prev => [...prev, ...cards]);
+    setPlayerHand(prev => prev.filter(c => !selectedCards.includes(c.code)));
+    setSelectedCards([]);
+    setMessage('Проверка заблокирована. Карты уходят из игры.');
+    setPhase('result');
   };
 
-  // Рендер карты
-  const renderCard = (card, onPress, selected) => (
-    <TouchableOpacity
-      key={card.code}
-      onPress={onPress}
-      style={[styles.card, selected && styles.cardSelected]}
-    >
-      <Image source={{ uri: card.image }} style={styles.cardImage} />
-    </TouchableOpacity>
-  );
+  // ---------- Производные ----------
+  const currentRank = RANKS[currentRankIndex];
+  const honestCards = playerHand.filter(c => c.value === currentRank);
+  const honestToDiscard = honestCards.slice(0, MAX_DISCARD);
+  const canHonest = honestCards.length > 0;
+  const canDiscard = selectedCards.length >= 1 && selectedCards.length <= MAX_DISCARD;
+  const isRevealing = peekedCard?.code === '__ALL__';
+  const canPeek = coins >= COIN_COST.PEEK && discarded.length > 0 && !peekedCard;
+  const canRevealAll = coins >= COIN_COST.REVEAL_ALL && discarded.length > 0 && !isRevealing;
+  const canReplace = coins >= COIN_COST.REPLACE && removedCards.length > 0 && playerHand.length > 0;
+  const canBlock = coins >= COIN_COST.BLOCK && selectedCards.length >= 1;
 
+  // ---------- Сборка действий для нижней панели ----------
+  const actions = [];
+  const abilities = [];
+
+  if (phase === 'play' && turn === 'player') {
+    actions.push(
+      { label: `Сбросить выбранные (${selectedCards.length})`, onPress: playerDiscard, disabled: !canDiscard },
+      { label: `Честный ход (${honestToDiscard.length})`, onPress: playerHonestMove, disabled: !canHonest },
+    );
+    abilities.push(
+      { label: `Заменить карту (${COIN_COST.REPLACE} 🪙)`, onPress: useReplace, disabled: !canReplace },
+      { label: `Запретить проверку (${COIN_COST.BLOCK} 🪙)`, onPress: useBlock, disabled: !canBlock },
+    );
+  }
+
+  if (phase === 'challenge' && turn === 'bot') {
+    actions.push(
+      { label: 'Верю', onPress: () => handleChallenge(false, discarded, false, currentRank), disabled: isRevealing },
+      { label: 'Проверить', onPress: () => handleChallenge(true, discarded, false, currentRank), disabled: isRevealing },
+    );
+    abilities.push(
+      { label: `Подсмотреть карту (${COIN_COST.PEEK} 🪙)`, onPress: usePeek, disabled: !canPeek },
+      { label: `Перевернуть все (${COIN_COST.REVEAL_ALL} 🪙)`, onPress: useRevealAll, disabled: !canRevealAll },
+    );
+  }
+
+  if (phase === 'gameOver') {
+    actions.push({
+      label: 'Следующий раунд',
+      onPress: () => startRound(
+        lastWinner === 'player' ? 'player' : lastWinner === 'bot' ? 'bot' : undefined,
+      ),
+    });
+  }
+  if (phase === 'draw') {
+    actions.push({ label: 'Новый раунд', onPress: () => startRound(undefined) });
+  }
+
+  // ---------- Рендер ----------
   if (loading) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" />
-        <Text>{message}</Text>
+      <View style={[styles.root, styles.center]}>
+        <ActivityIndicator size="large" color="#fff" />
+        <Text style={styles.loadingText}>{message}</Text>
       </View>
     );
   }
 
+  const rootStyle = [styles.root, Platform.OS === 'web' && styles.rootWeb];
+
+  const tableFaceUp = (card) => {
+    if (peekedCard?.code === '__ALL__') return true;
+    if (peekedCard?.code === card.code) return true;
+    if (turn === 'player') return true;
+    return false;
+  };
+
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <View style={rootStyle}>
       {hasUpdate && <UpdateBanner onReload={() => window.location.reload()} />}
 
-      <Text style={styles.header}>Верю — не верю</Text>
-      <Text style={styles.stats}>
-        Монеты: {coins} | Стрик: {streak} | Рекорд: {bestStreak}
-      </Text>
-      <Text style={styles.message}>{message}</Text>
+      <TopBar
+        turn={turn}
+        coins={coins}
+        streak={streak}
+        bestStreak={bestStreak}
+        currentRankName={RANK_NAMES[currentRank]}
+        message={message}
+      />
 
-      {/* Рука бота (скрыта) */}
-      <Text style={styles.label}>Рука бота ({botHand.length})</Text>
-      <View style={styles.hand}>
-        {botHand.map((c) => (
-          <View key={c.code} style={styles.cardBack} />
-        ))}
-      </View>
+      <ScrollView style={styles.middle} contentContainerStyle={styles.middleContent}>
+        <Text style={styles.label}>Рука бота ({botHand.length})</Text>
+        <Hand cards={botHand} faceUp={false} size="mini" />
 
-      {/* Сброшенные карты (стол) */}
-      {discarded.length > 0 && (
-        <>
-          <Text style={styles.label}>На столе:</Text>
-          <View style={styles.hand}>
-            {discarded.map((c, i) =>
-              (phase === "challenge" &&
-                turn === "player" &&
-                peekedCard &&
-                peekedCard.code === c.code) ||
-              (phase === "challenge" &&
-                turn === "player" &&
-                peekedCard === "all") ? (
-                renderCard(c)
-              ) : (
-                <View key={i} style={styles.cardBack} />
-              ),
-            )}
-          </View>
-          {peekedCard && peekedCard !== "all" && (
-            <Text style={styles.hint}>
-              Подсмотрено: {peekedCard.value} {peekedCard.suit}
-            </Text>
-          )}
-        </>
-      )}
+        <Table cards={discarded} faceUpFn={tableFaceUp} />
 
-      {/* Рука игрока */}
-      <Text style={styles.label}>Ваша рука ({playerHand.length})</Text>
-      <View style={styles.hand}>
-        {playerHand.map((c) =>
-          renderCard(c, () => {
-            if (phase === "play" && turn === "player") {
-              // выбор карт для сброса (до 4)
-              // упрощённо: по нажатию добавляем/убираем из выбранных
-              // для простоты реализации вынесено в отдельный компонент, но здесь опущено
-            }
-          }),
-        )}
-      </View>
+        <Text style={styles.label}>Ваша рука ({playerHand.length})</Text>
+        <Hand
+          cards={playerHand}
+          faceUp={true}
+          selectable={phase === 'play' && turn === 'player'}
+          selectedCodes={selectedCards}
+          onCardPress={toggleCard}
+        />
+      </ScrollView>
 
-      {/* Кнопки действий */}
-      {phase === "play" && turn === "player" && (
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.button}
-            onPress={() => {
-              const rank = RANKS[currentRankIndex];
-              const matching = playerHand.filter((c) => c.value === rank);
-              if (matching.length > 0) playerDiscard(matching.slice(0, 4));
-            }}
-          >
-            <Text style={styles.buttonText}>
-              Честный ход (все {RANK_NAMES[RANKS[currentRankIndex]]})
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {phase === "challenge" && turn === "player" && (
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.button}
-            onPress={() => handleChallenge(false)}
-          >
-            <Text style={styles.buttonText}>Верю</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.button}
-            onPress={() => handleChallenge(true)}
-          >
-            <Text style={styles.buttonText}>Проверить</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Способности игрока */}
-      {turn === "player" && phase === "play" && (
-        <View style={styles.abilities}>
-          <TouchableOpacity style={styles.ability} onPress={useReplace}>
-            <Text>Заменить карту (1 🪙)</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.ability} onPress={useBlock}>
-            <Text>Запретить проверку (5 🪙)</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {turn === "player" && phase === "challenge" && (
-        <View style={styles.abilities}>
-          <TouchableOpacity style={styles.ability} onPress={usePeek}>
-            <Text>Подсмотреть карту (1 🪙)</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.ability} onPress={useRevealAll}>
-            <Text>Перевернуть все (5 🪙)</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* Завершение игры */}
-      {phase === "gameOver" && (
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.button}
-            onPress={() =>
-              startRound(lastWinner === "player" ? "player" : "bot")
-            }
-          >
-            <Text style={styles.buttonText}>Следующий раунд</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-      {phase === "draw" && (
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.button}
-            onPress={() => startRound(undefined)}
-          >
-            <Text style={styles.buttonText}>Новый раунд</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-    </ScrollView>
+      <ActionsBar actions={actions} abilities={abilities} />
+      <Banner text={banner} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, backgroundColor: "#1a1a2e", flexGrow: 1 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center" },
-  header: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#fff",
-    textAlign: "center",
-    marginBottom: 8,
+  root: {
+    flex: 1,
+    flexDirection: 'column',
+    backgroundColor: '#1a1a2e',
   },
-  stats: { color: "#ccc", textAlign: "center", marginBottom: 8 },
-  message: {
-    color: "#ffcc00",
-    textAlign: "center",
-    marginBottom: 12,
-    fontSize: 16,
+  // На веб растягиваем корень на весь вьюпорт — иначе снизу белая полоса
+  rootWeb: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
   },
-  label: { color: "#aaa", marginTop: 8, marginBottom: 4 },
-  hand: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center" },
-  card: { margin: 4, borderWidth: 2, borderColor: "transparent" },
-  cardSelected: { borderColor: "#00ff00" },
-  cardImage: { width: 60, height: 90 },
-  cardBack: {
-    width: 60,
-    height: 90,
-    backgroundColor: "#2a2a4a",
-    borderRadius: 6,
-    margin: 4,
-    borderWidth: 1,
-    borderColor: "#555",
+  center: {
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  actions: {
-    flexDirection: "row",
-    justifyContent: "center",
+  loadingText: {
+    color: '#fff',
     marginTop: 12,
-    gap: 12,
   },
-  button: { backgroundColor: "#4a4a8a", padding: 12, borderRadius: 8 },
-  buttonText: { color: "#fff", fontWeight: "bold" },
-  abilities: {
-    flexDirection: "row",
-    justifyContent: "center",
-    marginTop: 8,
-    gap: 8,
+  middle: {
+    flex: 1,
   },
-  ability: { backgroundColor: "#333", padding: 8, borderRadius: 6 },
-  hint: { color: "#0f0", textAlign: "center", marginTop: 4 },
+  middleContent: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    paddingBottom: 20,
+    flexGrow: 1,
+  },
+  label: {
+    color: '#aaa',
+    marginTop: 4,
+    marginBottom: 4,
+    fontSize: 12,
+  },
 });
