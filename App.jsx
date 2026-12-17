@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  View, Text, ScrollView, StyleSheet, ActivityIndicator, Platform,
+  View, Text, ScrollView, StyleSheet, ActivityIndicator, Platform, TouchableOpacity,
 } from 'react-native';
 import { createShuffledDeck, drawCards } from './src/api/deck';
 import { useVersionCheck } from './src/hooks/useVersionCheck';
@@ -12,6 +12,7 @@ import Table from './src/components/Table';
 import Banner from './src/components/Banner';
 import {
   RANKS, RANK_NAMES, MAX_DISCARD, TIMINGS, COIN_COST, BOT_CHECK_PROB,
+  DECK_SIZE, DISCARD_RATIO,
 } from './src/constants';
 
 export default function App() {
@@ -21,16 +22,16 @@ export default function App() {
   const [botHand, setBotHand] = useState([]);
   const [currentRankIndex, setCurrentRankIndex] = useState(0);
   const [turn, setTurn] = useState('player');
-  const [phase, setPhase] = useState('declare');
+  const [phase, setPhase] = useState('init');     // ← было 'declare', теперь 'init'
   const [discarded, setDiscarded] = useState([]);
   const [removedCards, setRemovedCards] = useState([]);
   const [message, setMessage] = useState('');
-  const [coins, setCoins] = useState(0);
+  const [coins, setCoins] = useState(10);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
   const [lastWinner, setLastWinner] = useState(null);
   const [peekedCard, setPeekedCard] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);   // ← было false: показываем загрузку сразу
   const [selectedCards, setSelectedCards] = useState([]);
   const [banner, setBanner] = useState(null);
   const bannerTimer = useRef(null);
@@ -42,7 +43,7 @@ export default function App() {
     bannerTimer.current = setTimeout(() => setBanner(null), duration);
   }, []);
 
-  // ---------- Проверка (вызывается и игроком, и ботом, и reveal-all) ----------
+  // ---------- Проверка ----------
   const handleChallenge = useCallback((isCheck, cards, declarerIsPlayer, rank) => {
     const allMatch = cards.every(c => c.value === rank);
     if (!isCheck) {
@@ -69,13 +70,26 @@ export default function App() {
     setBanner(null);
     try {
       const id = await createShuffledDeck();
-      const pCards = await drawCards(id, 26);
-      const bCards = await drawCards(id, 26);
+
+      // Считаем, сколько сжечь и сколько раздать
+      const discardCount = Math.floor(DECK_SIZE * DISCARD_RATIO);
+      const remaining = DECK_SIZE - discardCount;
+      const bCount = Math.floor(remaining / 2);
+      const pCount = remaining - bCount; // игроку может достаться на 1 больше при нечётном остатке
+
+      // Сжигаем выброшенную часть — в игру она не идёт
+      if (discardCount > 0) {
+        await drawCards(id, discardCount);
+      }
+
+      const pCards = await drawCards(id, pCount);
+      const bCards = await drawCards(id, bCount);
+
       setPlayerHand(pCards);
       setBotHand(bCards);
       setCurrentRankIndex(0);
       setTurn(firstTurn || (Math.random() < 0.5 ? 'player' : 'bot'));
-      setPhase('declare');
+      setPhase('declare');        // ← phase = 'declare' ТОЛЬКО здесь, после раздачи
       setDiscarded([]);
       setRemovedCards([]);
       setPeekedCard(null);
@@ -83,6 +97,7 @@ export default function App() {
       setMessage('');
     } catch (e) {
       setMessage('Ошибка загрузки колоды. Попробуйте ещё раз.');
+      // phase остаётся 'init' → покажется экран с кнопкой повтора
     }
     setLoading(false);
   }, []);
@@ -95,11 +110,13 @@ export default function App() {
   // ---------- Объявление → play ----------
   useEffect(() => {
     if (phase !== 'declare') return;
+    // Защита: не запускаем объявление, пока карты не розданы
+    if (playerHand.length === 0 && botHand.length === 0) return;
     const rank = RANKS[currentRankIndex];
     setMessage(`Объявлен номинал: ${RANK_NAMES[rank]}`);
     const t = setTimeout(() => setPhase('play'), TIMINGS.DECLARE_PHASE);
     return () => clearTimeout(t);
-  }, [phase, currentRankIndex]);
+  }, [phase, currentRankIndex, playerHand.length, botHand.length]);
 
   // ---------- Баннер при входе в play ----------
   useEffect(() => {
@@ -264,6 +281,16 @@ export default function App() {
     setPhase('result');
   };
 
+  // ---------- Проверка игроком бота: переворот → пауза → результат ----------
+  const playerCheckBot = () => {
+    if (phase !== 'challenge' || turn !== 'bot') return;
+    if (peekedCard?.code === '__ALL__') return;
+    setPeekedCard({ code: '__ALL__' });
+    setTimeout(() => {
+      handleChallenge(true, discarded, false, currentRank);
+    }, TIMINGS.CHECK_REVEAL_PAUSE);
+  };
+
   // ---------- Производные ----------
   const currentRank = RANKS[currentRankIndex];
   const honestCards = playerHand.filter(c => c.value === currentRank);
@@ -276,7 +303,7 @@ export default function App() {
   const canReplace = coins >= COIN_COST.REPLACE && removedCards.length > 0 && playerHand.length > 0;
   const canBlock = coins >= COIN_COST.BLOCK && selectedCards.length >= 1;
 
-  // ---------- Сборка действий для нижней панели ----------
+  // ---------- Действия ----------
   const actions = [];
   const abilities = [];
 
@@ -294,7 +321,7 @@ export default function App() {
   if (phase === 'challenge' && turn === 'bot') {
     actions.push(
       { label: 'Верю', onPress: () => handleChallenge(false, discarded, false, currentRank), disabled: isRevealing },
-      { label: 'Проверить', onPress: () => handleChallenge(true, discarded, false, currentRank), disabled: isRevealing },
+      { label: 'Проверить', onPress: playerCheckBot, disabled: isRevealing },
     );
     abilities.push(
       { label: `Подсмотреть карту (${COIN_COST.PEEK} 🪙)`, onPress: usePeek, disabled: !canPeek },
@@ -305,21 +332,27 @@ export default function App() {
   if (phase === 'gameOver') {
     actions.push({
       label: 'Следующий раунд',
-      onPress: () => startRound(
-        lastWinner === 'player' ? 'player' : lastWinner === 'bot' ? 'bot' : undefined,
-      ),
+      onPress: () => startRound(lastWinner === 'player' ? 'player' : 'bot'),
     });
   }
   if (phase === 'draw') {
     actions.push({ label: 'Новый раунд', onPress: () => startRound(undefined) });
   }
 
-  // ---------- Рендер ----------
-  if (loading) {
+  // ---------- Рендер: экран загрузки / ошибки ----------
+  if (loading || phase === 'init') {
     return (
       <View style={[styles.root, styles.center]}>
         <ActivityIndicator size="large" color="#fff" />
-        <Text style={styles.loadingText}>{message}</Text>
+        <Text style={styles.loadingText}>{message || 'Загрузка...'}</Text>
+        {!loading && (
+          <TouchableOpacity
+            style={styles.retryButton}
+            onPress={() => startRound(undefined)}
+          >
+            <Text style={styles.retryText}>Попробовать снова</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
@@ -374,7 +407,6 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     backgroundColor: '#1a1a2e',
   },
-  // На веб растягиваем корень на весь вьюпорт — иначе снизу белая полоса
   rootWeb: {
     position: 'absolute',
     top: 0,
@@ -389,6 +421,17 @@ const styles = StyleSheet.create({
   loadingText: {
     color: '#fff',
     marginTop: 12,
+  },
+  retryButton: {
+    marginTop: 16,
+    backgroundColor: '#4a4a8a',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  retryText: {
+    color: '#fff',
+    fontWeight: 'bold',
   },
   middle: {
     flex: 1,

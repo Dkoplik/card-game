@@ -34,15 +34,22 @@ export const CARD_BACK_URI = "https://deckofcardsapi.com/static/img/back.png";
 
 export const MAX_DISCARD = 4;
 
+export const DECK_SIZE = 52;
+
+// Какую долю колоды выкидываем перед раздачей (сгорает, в игру не идёт).
+// 0.5 = выкидываем половину (26 карт), оставшиеся 26 делятся 13/13.
+export const DISCARD_RATIO = 0.5;
+
 // Все тайминги в одном месте — легко подкрутить баланс
 export const TIMINGS = {
-  DECLARE_PHASE: 1200, // показ объявленного номинала перед ходом
-  BANNER_DURATION: 1000, // основной баннер ("Твой ход" / "Ход бота")
-  BOT_PLAY_DELAY: 1000, // пауза перед сбросом карт ботом
-  BOT_CHALLENGE_DECISION: 400, // пауза перед баннером "Бот проверяет/верит"
-  BOT_CHALLENGE_BANNER: 1000, // длительность баннера решения бота
-  RESULT_PHASE: 1500, // пауза после результата хода
-  REVEAL_ALL_HOLD: 1300, // показ всех карт после способности "Перевернуть все"
+  DECLARE_PHASE: 1200,
+  BANNER_DURATION: 1000,
+  BOT_PLAY_DELAY: 1000,
+  BOT_CHALLENGE_DECISION: 400,
+  BOT_CHALLENGE_BANNER: 1000,
+  RESULT_PHASE: 1500,
+  REVEAL_ALL_HOLD: 1300,
+  CHECK_REVEAL_PAUSE: 1000,
 };
 
 export const COIN_COST = {
@@ -53,6 +60,6 @@ export const COIN_COST = {
 };
 
 export const BOT_CHECK_PROB = {
-  HIGH: 0.8, // бот проверяет, когда сброшено 3–4 карты
-  LOW: 0.5, // бот проверяет, когда сброшено 1–2 карты
+  HIGH: 0.8,
+  LOW: 0.5,
 };
