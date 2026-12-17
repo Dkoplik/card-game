@@ -1,0 +1,49 @@
+# .github/workflows/deploy.yml
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: ["main"] # Запускать при пуше в ветку main
+  workflow_dispatch: # Позволяет запускать деплой вручную
+
+# Устанавливаем необходимые разрешения для деплоя на Pages
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Предотвращает одновременные запуски деплоя
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20" # Используйте актуальную LTS-версию Node.js
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build:web
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./dist" # Папка, куда Vite складывает результат сборки
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
